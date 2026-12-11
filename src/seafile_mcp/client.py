@@ -100,10 +100,15 @@ class SeafileClient:
 
     def _require_account(self, operation: str) -> None:
         if self._creds.mode is not TokenMode.account:
+            # Only where account tokens are accepted is there anything to suggest.
+            hint = (
+                " Use an account token if you need this operation."
+                if self._settings.accepts(TokenMode.account)
+                else ""
+            )
             raise UnsupportedOperation(
                 f"{operation} is not available with a library API token — Seafile "
-                f"provides no via-repo-token endpoint for it. Use an account token "
-                f"if you need this operation."
+                f"provides no via-repo-token endpoint for it.{hint}"
             )
 
     def _pin_or(self, repo_id: str | None) -> str | None:

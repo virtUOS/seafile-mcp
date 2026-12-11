@@ -82,6 +82,21 @@ async def test_search_is_absent_unless_the_probe_found_it():
     assert "seafile_search" in await _tool_names(Mode.full, search=True)
 
 
+async def test_search_is_absent_where_only_library_tokens_are_accepted():
+    """Seafile has no search endpoint for library tokens."""
+    settings = Settings(SEAFILE_SERVER_URL=SERVER, mode=Mode.full, token_modes="repo")
+    server = build_server(search_enabled=True, settings=settings)
+    names = {t.name for t in await server._list_tools()}
+    assert "seafile_search" not in names
+    assert "seafile_delete" in names
+    assert "no other kind of token" in server.instructions
+
+
+async def test_the_default_instructions_do_not_mention_token_types():
+    server = build_server(search_enabled=True, settings=_settings(Mode.full))
+    assert "library API tokens" not in server.instructions
+
+
 async def test_full_mode_exposes_the_fourteen_planned_tools():
     names = await _tool_names(Mode.full, search=True)
     assert len(names) == 14, sorted(names)
