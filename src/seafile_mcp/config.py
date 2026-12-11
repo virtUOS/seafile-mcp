@@ -22,6 +22,7 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from .models import TokenMode
 from .documents import (
     DEFAULT_MAX_IMAGE_EDGE_PX,
     DEFAULT_MAX_IMAGE_MB,
@@ -196,6 +197,16 @@ class Settings(BaseSettings):
     #: NoDecode: this is a plain comma-separated list, not JSON.
     allowed_email_domains: Annotated[tuple[str, ...], NoDecode] = ()
 
+    #: Which kinds of token this deployment accepts: ``account``, ``repo``
+    #: (library API tokens), or both, comma separated. ``repo`` alone keeps every
+    #: user to the one library they made the token for: an account token is
+    #: refused, and never sent to Seafile's account endpoints. Empty means both.
+    #: NoDecode: this is a plain comma-separated list, not JSON.
+    token_modes: Annotated[tuple[TokenMode, ...], NoDecode] = (
+        TokenMode.account,
+        TokenMode.repo,
+    )
+
     #: Mutating calls per token per minute.
     mutation_rate_limit: int = 30
 
@@ -264,6 +275,23 @@ class Settings(BaseSettings):
         if isinstance(v, str):
             return tuple(d.strip().lower() for d in v.split(",") if d.strip())
         return v
+
+    @field_validator("token_modes", mode="before")
+    @classmethod
+    def _split_token_modes(cls, v: object) -> object:
+        if not isinstance(v, str):
+            return v
+        names = [m.strip().lower() for m in v.split(",") if m.strip()]
+        if not names:
+            return (TokenMode.account, TokenMode.repo)
+        valid = [m.value for m in TokenMode]
+        unknown = [n for n in names if n not in valid]
+        if unknown:
+            raise ValueError(
+                f"SEAFILE_MCP_TOKEN_MODES: unknown token type {', '.join(unknown)}; "
+                f"use {', '.join(valid)}, or both"
+            )
+        return tuple(TokenMode(n) for n in dict.fromkeys(names))
 
     @field_validator(
         "pdf_preview_threshold_pages",
@@ -414,6 +442,10 @@ class Settings(BaseSettings):
     def ocr_enabled(self) -> bool:
         """True if seafile_ocr_file should be registered."""
         return self.ocr_url is not None
+
+    def accepts(self, mode: TokenMode) -> bool:
+        """True if this deployment accepts tokens of `mode`."""
+        return mode in self.token_modes
 
     def allows(self, tool_name: str) -> bool:
         """True if `tool_name` should be registered under the active mode."""

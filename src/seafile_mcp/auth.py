@@ -163,6 +163,19 @@ async def _check_pin(token: str, repo_id: str) -> None:
     _pin_cache[key] = time.monotonic() + _MODE_CACHE_TTL_S
 
 
+def _accepted_tokens() -> str:
+    """What to tell a caller whose token was refused, per this deployment."""
+    settings = get_settings()
+    if not settings.accepts(TokenMode.account):
+        return (
+            "this server accepts only library API tokens (in Seafile: the "
+            "library's menu, Advanced, API Token)."
+        )
+    if not settings.accepts(TokenMode.repo):
+        return "this server accepts only account tokens."
+    return "either an account token or a library API token works."
+
+
 def _check_email_domain(email: str | None) -> None:
     allowed = get_settings().allowed_email_domains
     if not allowed:
@@ -191,6 +204,12 @@ async def resolve_credentials() -> Credentials:
 
     token, pinned_repo_id = split_pin(raw)
     settings = get_settings()
+    if pinned_repo_id and not settings.accepts(TokenMode.account):
+        # Refused before any probe: the composite still carries an account token.
+        raise AuthError(
+            "An account token confined to one library is still an account token, "
+            "and " + _accepted_tokens()
+        )
     key = _token_hash(token)
     fingerprint = key[:12]
 
@@ -204,7 +223,13 @@ async def resolve_credentials() -> Credentials:
             logger.debug("credential %s: %s token (cached)", fingerprint, mode.value)
 
     if mode is None:
-        email = await _probe_account(token)
+        # A deployment that refuses account tokens never sends one to the
+        # account endpoints: it asks Seafile only whether this is a library token.
+        email = (
+            await _probe_account(token)
+            if settings.accepts(TokenMode.account)
+            else None
+        )
         if email is not None:
             try:
                 _check_email_domain(email)
@@ -212,18 +237,23 @@ async def resolve_credentials() -> Credentials:
                 logger.debug("credential %s: email domain not allowed", fingerprint)
                 raise
             mode = TokenMode.account
-        elif await _probe_repo(token):
+        elif settings.accepts(TokenMode.repo) and await _probe_repo(token):
             mode = TokenMode.repo
         else:
             logger.debug("credential %s: rejected by both probes", fingerprint)
             raise AuthError(
                 "Seafile rejected this token. Check that it is current and was "
-                "copied in full — either an account token or a library API token "
-                "works."
+                "copied in full — " + _accepted_tokens()
             )
         logger.debug("credential %s: probed, %s token", fingerprint, mode.value)
         if not settings.allowed_email_domains:
             _mode_cache[key] = (mode, time.monotonic() + _MODE_CACHE_TTL_S)
+
+    if not settings.accepts(mode):
+        raise AuthError(
+            f"This is {'an account' if mode is TokenMode.account else 'a library API'} "
+            f"token, and " + _accepted_tokens()
+        )
 
     if pinned_repo_id:
         if mode is TokenMode.repo:

@@ -62,6 +62,20 @@ SEAFILE_MCP_ALLOWED_EMAIL_DOMAINS=uni-osnabrueck.de,example.org
 This applies to account tokens, where the server can read the account's email. Library
 tokens are anonymous by design and are unaffected.
 
+To accept library API tokens only:
+
+```bash
+SEAFILE_MCP_TOKEN_MODES=repo
+```
+
+An account token opens every library of its account. With `repo`, the server refuses one
+(an account token confined to one library included) before it reaches Seafile's account
+endpoints, so each user's assistant sees only the one library they made a token for.
+Error messages then stop suggesting account tokens, the server's instructions tell the
+model there is no other kind of token to ask for, and `seafile_search` is not registered,
+because Seafile has no search endpoint for library tokens. `account` alone does the
+opposite. The default accepts both.
+
 ## PDF preview length
 
 Most libraries are mostly PDFs, so `seafile_read_file` extracts their text layer. A bare
