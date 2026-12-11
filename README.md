@@ -13,8 +13,8 @@ Two kinds of Seafile token work, and the server auto-detects which one you gave 
 
 | Token | How to get it | Scope |
 |---|---|---|
-| **Library API token** (recommended) | In Seafile: library → Advanced → API Token, choose read-only or read-write | One library. Cannot delete, move, or copy — Seafile itself offers no such endpoints for these tokens. |
-| **Account token** | `POST /api2/auth-token/` with your username and password | Your whole account, all libraries. Needed for search, move, copy, and delete. |
+| **Library API token** (recommended) | In Seafile: library → Advanced → API Token, choose read-only or read-write | One library. Cannot search: Seafile offers no search endpoint for these tokens. Renaming a file, move, copy and delete need Seafile 11 or later. |
+| **Account token** | `POST /api2/auth-token/` with your username and password | Your whole account, all libraries. Needed for search, and for move, copy and delete before Seafile 11. |
 | **Account token, confined to one library** | Take an account token and append `:repo_id:` plus the library id — `abc123…:repo_id:8f2c…` | That one library only, through every tool. Search still works, unlike a library token. |
 
 Prefer a **read-only library token** unless you specifically need more. It is the single

@@ -7,10 +7,12 @@ on the *kind* of token supplied:
     Everything, across every library the account can see.
 
 ``repo`` mode -> ``/api/v2.1/via-repo-token/...``
-    One library, and only these operations: list a directory, create a directory,
-    rename, get an upload link, get a download link, read repo info. Seafile
-    publishes **no** delete, move, copy or search endpoint for library tokens, so
-    those raise :class:`UnsupportedOperation` rather than being faked.
+    One library. Every Seafile version has: list a directory, create a directory,
+    rename a folder, get an upload link, get a download link, read repo info.
+    Seafile 11 added renaming a file, move, copy and delete; on an older server
+    those raise :class:`UnsupportedOperation`. Seafile publishes **no** search
+    endpoint for library tokens, so search always raises it rather than being
+    faked.
 
 An account token may additionally be *pinned* to one library (see
 :func:`seafile_mcp.auth.split_pin`). The pin is enforced here rather than per tool:
@@ -173,6 +175,46 @@ class SeafileClient:
     async def _get_json(self, url: str, **kw: Any) -> Any:
         resp = await self._request("GET", url, **kw)
         return resp.json()
+
+    async def _via_repo_token(
+        self, operation: str, method: str, endpoint: str, **kw: Any
+    ) -> httpx.Response:
+        """Call a library-token endpoint that only Seafile 11 and later have.
+
+        On an older server the route does not exist, and Seafile answers 404 with
+        its HTML error page. A missing file or folder is a 404 too, but that one
+        comes as JSON with an ``error_msg``, so the body tells the two apart.
+        """
+        try:
+            return await self._request(
+                method, self._url(f"/api/v2.1/via-repo-token/{endpoint}"), **kw
+            )
+        except SeafileAPIError as exc:
+            if exc.status in (404, 405) and "error_msg" not in exc.detail:
+                raise UnsupportedOperation(
+                    f"{operation} is not available with a library API token on "
+                    f"this Seafile server: it needs Seafile 11 or later."
+                ) from None
+            raise
+
+    async def _require_read_write(self, operation: str, path: str) -> None:
+        """Refuse a change through a read-only library token.
+
+        Seafile 11 and 12 check only that a library token has *some* permission
+        before they move or copy, so a read-only token would get through
+        (Seafile 13 checks for read-write). The listing of ``path`` carries the
+        token's permission as ``user_perm``; it also confirms that the folder
+        exists.
+        """
+        data = await self._get_json(
+            self._url("/api/v2.1/via-repo-token/dir/"), params={"path": path}
+        )
+        perm = data.get("user_perm") if isinstance(data, dict) else None
+        if perm != "rw":
+            raise SafetyError(
+                f"{operation} needs a read-write library API token, and this one "
+                f"is read-only."
+            )
 
     # ------------------------------------------------------------------ #
     # libraries
@@ -481,12 +523,24 @@ class SeafileClient:
         if "/" in new_name:
             raise ValueError("new_name must be a bare name, not a path.")
         if self._creds.mode is TokenMode.repo:
-            await self._request(
+            # Files and folders have separate endpoints here too: a file sent to
+            # dir/ comes back as 404 "Folder … not found".
+            kind = await self._entry_kind(repo_id, p)
+            resp = await self._via_repo_token(
+                "Renaming a file" if kind == "file" else "Renaming a folder",
                 "POST",
-                self._url("/api/v2.1/via-repo-token/dir/"),
+                f"{kind}/",
                 params={"path": p},
                 data={"operation": "rename", "newname": new_name},
             )
+            # On a name clash Seafile picks a free name ("a (1).md") and reports
+            # the one it used.
+            try:
+                body = resp.json()
+            except ValueError:
+                body = None
+            if isinstance(body, dict) and body.get("obj_name"):
+                new_name = str(body["obj_name"])
         else:
             rid = self._require_repo_id(repo_id)
             entry = await self._entry_kind(repo_id, p)
@@ -506,7 +560,8 @@ class SeafileClient:
         dst_dir: str,
         dst_repo_id: str | None = None,
     ) -> str:
-        self._require_account("move")
+        if self._creds.mode is TokenMode.repo:
+            return await self._repo_transfer("move", path, dst_dir, dst_repo_id)
         return await self._transfer("move", repo_id, path, dst_dir, dst_repo_id)
 
     async def copy(
@@ -516,7 +571,8 @@ class SeafileClient:
         dst_dir: str,
         dst_repo_id: str | None = None,
     ) -> str:
-        self._require_account("copy")
+        if self._creds.mode is TokenMode.repo:
+            return await self._repo_transfer("copy", path, dst_dir, dst_repo_id)
         return await self._transfer("copy", repo_id, path, dst_dir, dst_repo_id)
 
     async def _transfer(
@@ -548,10 +604,50 @@ class SeafileClient:
         )
         return posixpath.join(dst, posixpath.basename(p))
 
-    async def delete(self, repo_id: str | None, path: str) -> None:
-        self._require_account("delete")
-        rid = self._require_repo_id(repo_id)
+    async def _repo_transfer(
+        self,
+        operation: str,
+        path: str,
+        dst_dir: str,
+        dst_repo_id: str | None,
+    ) -> str:
+        """Move or copy within the library of a library token (Seafile 11+)."""
+        if dst_repo_id:
+            own = (await self.get_library_info(None)).id
+            if dst_repo_id != own:
+                raise UnsupportedOperation(
+                    f"A library API token reaches only its own library, so it "
+                    f"cannot {operation} into library {dst_repo_id!r}."
+                )
         p = normalize_path(path)
+        dst = normalize_path(dst_dir)
+        # The batch endpoint checks the source folder but not the item in it.
+        await self._entry_kind(None, p)
+        await self._require_read_write(operation.capitalize(), dst)
+        name = posixpath.basename(p)
+        await self._via_repo_token(
+            operation.capitalize(),
+            "POST",
+            f"sync-batch-{operation}-item/",
+            json={
+                "src_parent_dir": posixpath.dirname(p) or "/",
+                "src_dirents": [name],
+                "dst_parent_dir": dst,
+            },
+        )
+        return posixpath.join(dst, name)
+
+    async def delete(self, repo_id: str | None, path: str) -> None:
+        p = normalize_path(path)
+        if self._creds.mode is TokenMode.repo:
+            # One item through its own endpoint, which checks for read-write
+            # itself, unlike batch-delete-item before Seafile 13.
+            kind = await self._entry_kind(repo_id, p)
+            await self._via_repo_token(
+                "Delete", "DELETE", f"{kind}/", params={"path": p}
+            )
+            return
+        rid = self._require_repo_id(repo_id)
         kind = await self._entry_kind(repo_id, p)
         endpoint = "dir" if kind == "dir" else "file"
         await self._request(

@@ -16,13 +16,16 @@ matters once you're choosing between tools or reacting to an error.
 The token you were configured with is one of:
 
 - **Library (repo) API token** — scoped to exactly one library. Seafile itself
-  publishes no delete, move, copy, or search endpoint for these tokens, so those
-  operations are categorically impossible, not just blocked by policy.
-- **Account token** — full account access, needed for `seafile_move`,
-  `seafile_copy`, `seafile_delete`, and `seafile_search`.
+  publishes no search endpoint for these tokens, so search is categorically
+  impossible, not just blocked by policy. Renaming a file, `seafile_move`,
+  `seafile_copy` and `seafile_delete` work on Seafile 11 or later, within that
+  library and only with a read-write token.
+- **Account token** — full account access, needed for `seafile_search`, and on
+  Seafile older than 11 for `seafile_move`, `seafile_copy` and `seafile_delete`.
 
-If you call a tool that needs an account token while holding a library token, expect
-a clear error rather than a silent no-op — don't retry the same call.
+If a tool is not available for your token or this Seafile version, expect a clear
+error rather than a silent no-op — don't retry the same call, and tell the user what
+is not possible rather than asking them for a different token.
 
 `repo_id` is required for most tools **only** when you're on an account token
 (it selects which of the account's libraries to use); with a library token it's
