@@ -1079,7 +1079,8 @@ def build_server(*, search_enabled: bool, settings: Settings | None = None) -> F
         ) -> OperationResult:
             """Move a file or folder to another directory.
 
-            Requires an account token. Reversible by moving it back.
+            With a library API token this needs Seafile 11 or later and stays
+            within that library. Reversible by moving it back.
             """
             client, creds = await _connect()
             safety.check_mutation_rate(creds)
@@ -1102,7 +1103,8 @@ def build_server(*, search_enabled: bool, settings: Settings | None = None) -> F
         ) -> OperationResult:
             """Copy a file or folder to another directory.
 
-            Requires an account token.
+            With a library API token this needs Seafile 11 or later and stays
+            within that library.
             """
             client, creds = await _connect()
             safety.check_mutation_rate(creds)
@@ -1123,8 +1125,9 @@ def build_server(*, search_enabled: bool, settings: Settings | None = None) -> F
         ) -> OperationResult | DeletePreview:
             """Delete a file or folder, moving it to the library trash.
 
-            Requires an account token. Deleted items remain restorable from the
-            Seafile web interface for the library's retention period.
+            With a library API token this needs Seafile 11 or later. Deleted
+            items remain restorable from the Seafile web interface for the
+            library's retention period.
 
             Confirmation: if the client supports interactive prompts the user is
             asked directly. Otherwise this returns a preview and an

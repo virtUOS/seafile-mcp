@@ -17,14 +17,16 @@ Scoped to one library, and you choose its permission when you create it.
    the assistant to make changes.
 5. Copy the token.
 
-This is the safest option, and not only by convention: Seafile publishes no delete, move,
-copy, or search endpoint for library tokens, so those operations are impossible with one
-regardless of what any assistant tries to do.
+This is the safest option, and not only by convention: Seafile itself confines the token to
+that one library. A read-only token cannot change anything through this server. Seafile
+publishes no search endpoint for library tokens, and before Seafile 11 none for renaming a
+file, move, copy or delete either.
 
 ### Account token (broader access)
 
-Needed only for searching, or for moving/copying/deleting across libraries. It grants access
-to your **whole account**, so prefer a library token when it will do.
+Needed only for searching, for moving or copying across libraries, or for moving, copying
+and deleting on a Seafile server older than 11. It grants access to your **whole account**,
+so prefer a library token when it will do.
 
 ```bash
 curl -d "username=you@example.org" -d "password=YOUR_PASSWORD" \
@@ -142,9 +144,9 @@ No Docker and no server required; single user, credential from your own config.
 |---|---|
 | `seafile_list_libraries`, `seafile_get_library_info` | no |
 | `seafile_list_directory`, `seafile_read_file`, `seafile_get_file_info`, `seafile_get_download_link` | no |
-| `seafile_write_file`, `seafile_upload_file`, `seafile_create_directory`, `seafile_rename` | no (needs a read-write token) |
-| `seafile_move`, `seafile_copy` | **yes** |
-| `seafile_delete` | **yes**, and only if the deployment runs in `full` mode |
+| `seafile_write_file`, `seafile_upload_file`, `seafile_create_directory`, `seafile_rename` | no (needs a read-write token; renaming a file needs Seafile 11 or later) |
+| `seafile_move`, `seafile_copy` | no on Seafile 11 or later (needs a read-write token, within that library); **yes** before 11 |
+| `seafile_delete` | no on Seafile 11 or later (needs a read-write token); **yes** before 11. Only if the deployment runs in `full` mode |
 | `seafile_search` | **yes**, and only on Seafile Professional |
 
 An account token confined to one library (above) can do everything in that table — search

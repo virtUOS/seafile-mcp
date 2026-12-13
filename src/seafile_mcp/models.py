@@ -16,8 +16,8 @@ class TokenMode(str, Enum):
 
     Seafile issues two kinds of token and they are *not* interchangeable: an
     account token works against ``/api2/...``, while a library token works only
-    against ``/api/v2.1/via-repo-token/...``, which exposes no delete, move,
-    copy or search endpoints at all.
+    against ``/api/v2.1/via-repo-token/...``, which has no search endpoint, and
+    no file rename, move, copy or delete before Seafile 11.
     """
 
     account = "account"
@@ -64,8 +64,9 @@ class AuthError(SeafileMCPError):
 class UnsupportedOperation(SeafileMCPError):
     """The operation exists, but not for this token type.
 
-    Raised when a library token is used for delete/move/copy/search — Seafile
-    simply has no ``via-repo-token`` endpoint for those.
+    Raised when a library token is used for search, which Seafile has no
+    ``via-repo-token`` endpoint for, or for renaming a file, move, copy or delete
+    on a Seafile server older than 11.
     """
 
 

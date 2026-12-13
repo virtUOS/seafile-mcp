@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 
 import httpx
@@ -107,18 +108,194 @@ async def test_account_token_requires_repo_id():
         await SeafileClient(ACCOUNT).list_directory(None, "/")
 
 
-@pytest.mark.parametrize("operation", ["delete", "move", "copy", "search"])
-async def test_repo_token_refuses_operations_seafile_does_not_offer(operation):
-    """These have no via-repo-token endpoint; we say so instead of faking it."""
-    client = SeafileClient(REPO)
-    calls = {
-        "delete": lambda: client.delete("r", "/a.txt"),
-        "move": lambda: client.move("r", "/a.txt", "/dst"),
-        "copy": lambda: client.copy("r", "/a.txt", "/dst"),
-        "search": lambda: client.search("q"),
-    }
+async def test_repo_token_refuses_search():
+    """Search has no via-repo-token endpoint; we say so instead of faking it."""
     with pytest.raises(UnsupportedOperation, match="library API token"):
-        await calls[operation]()
+        await SeafileClient(REPO).search("q")
+
+
+# --------------------------------------------------------------------------- #
+# Library tokens: rename, move, copy, delete (Seafile 11+)
+# --------------------------------------------------------------------------- #
+
+VIA = f"{SERVER}/api/v2.1/via-repo-token"
+
+#: Seafile's 404 for a route it does not have: its HTML page, no error_msg.
+NO_ROUTE = httpx.Response(404, text="<html><h1>Page not found</h1></html>")
+
+
+def _listing(path: str, *entries: tuple[str, str], perm: str = "rw"):
+    """Mock the library-token listing of `path` with (name, type) entries."""
+    return respx.get(f"{VIA}/dir/", params={"path": path}).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "user_perm": perm,
+                "dirent_list": [{"name": n, "type": t} for n, t in entries],
+            },
+        )
+    )
+
+
+async def test_repo_token_renames_a_file_through_the_file_endpoint():
+    with respx.mock:
+        _listing("/docs", ("a.md", "file"))
+        route = respx.post(f"{VIA}/file/", params={"path": "/docs/a.md"}).mock(
+            return_value=httpx.Response(200, json={"obj_name": "b.md"})
+        )
+        dest = await SeafileClient(REPO).rename(None, "/docs/a.md", "b.md")
+    assert route.called
+    body = route.calls.last.request.read()
+    assert b"operation=rename" in body and b"newname=b.md" in body
+    assert dest == "/docs/b.md"
+
+
+async def test_repo_token_renames_a_folder_through_the_dir_endpoint():
+    with respx.mock:
+        _listing("/", ("docs", "dir"))
+        route = respx.post(f"{VIA}/dir/", params={"path": "/docs"}).mock(
+            return_value=httpx.Response(200, json={"obj_name": "papers"})
+        )
+        dest = await SeafileClient(REPO).rename(None, "/docs", "papers")
+    assert route.called
+    assert dest == "/papers"
+
+
+async def test_repo_token_rename_reports_the_name_seafile_chose():
+    """On a clash Seafile renames to a free name; the result must say which."""
+    with respx.mock:
+        _listing("/", ("a.md", "file"))
+        respx.post(f"{VIA}/file/").mock(
+            return_value=httpx.Response(200, json={"obj_name": "b (1).md"})
+        )
+        dest = await SeafileClient(REPO).rename(None, "/a.md", "b.md")
+    assert dest == "/b (1).md"
+
+
+async def test_repo_token_file_rename_on_an_old_seafile_says_so():
+    with respx.mock:
+        _listing("/", ("a.md", "file"))
+        respx.post(f"{VIA}/file/").mock(return_value=NO_ROUTE)
+        with pytest.raises(UnsupportedOperation, match="Seafile 11 or later"):
+            await SeafileClient(REPO).rename(None, "/a.md", "b.md")
+
+
+async def test_a_missing_item_is_not_mistaken_for_an_old_seafile():
+    """Seafile's own 404 carries error_msg and stays an API error."""
+    with respx.mock:
+        _listing("/", ("a.md", "file"))
+        respx.post(f"{VIA}/file/").mock(
+            return_value=httpx.Response(404, json={"error_msg": "File /a.md not found."})
+        )
+        with pytest.raises(SeafileAPIError) as exc:
+            await SeafileClient(REPO).rename(None, "/a.md", "b.md")
+    assert exc.value.status == 404
+
+
+@pytest.mark.parametrize("operation", ["move", "copy"])
+async def test_repo_token_moves_and_copies_through_the_batch_endpoints(operation):
+    with respx.mock:
+        _listing("/docs", ("a.md", "file"))
+        _listing("/archive")
+        route = respx.post(f"{VIA}/sync-batch-{operation}-item/").mock(
+            return_value=httpx.Response(200, json={"success": True})
+        )
+        dest = await getattr(SeafileClient(REPO), operation)(
+            None, "/docs/a.md", "/archive"
+        )
+    assert dest == "/archive/a.md"
+    assert json.loads(route.calls.last.request.read()) == {
+        "src_parent_dir": "/docs",
+        "src_dirents": ["a.md"],
+        "dst_parent_dir": "/archive",
+    }
+
+
+@pytest.mark.parametrize("operation", ["move", "copy"])
+async def test_a_read_only_library_token_never_reaches_the_batch_endpoints(operation):
+    """Seafile 11 and 12 let a read-only token move and copy; we do not."""
+    with respx.mock:
+        _listing("/docs", ("a.md", "file"), perm="r")
+        _listing("/archive", perm="r")
+        route = respx.post(f"{VIA}/sync-batch-{operation}-item/").mock(
+            return_value=httpx.Response(200, json={"success": True})
+        )
+        with pytest.raises(SafetyError, match="read-only"):
+            await getattr(SeafileClient(REPO), operation)(
+                None, "/docs/a.md", "/archive"
+            )
+    assert not route.called
+
+
+async def test_a_library_token_cannot_copy_into_another_library():
+    with respx.mock:
+        respx.get(f"{VIA}/repo-info/").mock(
+            return_value=httpx.Response(200, json={"repo_id": "own", "repo_name": "One"})
+        )
+        route = respx.post(f"{VIA}/sync-batch-copy-item/")
+        with pytest.raises(UnsupportedOperation, match="only its own library"):
+            await SeafileClient(REPO).copy(None, "/a.md", "/", dst_repo_id="other")
+    assert not route.called
+
+
+async def test_a_library_token_may_name_its_own_library_as_destination():
+    with respx.mock:
+        respx.get(f"{VIA}/repo-info/").mock(
+            return_value=httpx.Response(200, json={"repo_id": "own", "repo_name": "One"})
+        )
+        _listing("/", ("a.md", "file"), ("archive", "dir"))
+        _listing("/archive")
+        respx.post(f"{VIA}/sync-batch-copy-item/").mock(
+            return_value=httpx.Response(200, json={"success": True})
+        )
+        dest = await SeafileClient(REPO).copy(
+            None, "/a.md", "/archive", dst_repo_id="own"
+        )
+    assert dest == "/archive/a.md"
+
+
+async def test_repo_token_move_of_a_missing_item_is_refused_before_seafile():
+    with respx.mock:
+        _listing("/docs", ("other.md", "file"))
+        route = respx.post(f"{VIA}/sync-batch-move-item/")
+        with pytest.raises(SeafileAPIError, match="No such file"):
+            await SeafileClient(REPO).move(None, "/docs/a.md", "/")
+    assert not route.called
+
+
+async def test_repo_token_move_on_an_old_seafile_says_so():
+    with respx.mock:
+        _listing("/", ("a.md", "file"), ("archive", "dir"))
+        _listing("/archive")
+        respx.post(f"{VIA}/sync-batch-move-item/").mock(return_value=NO_ROUTE)
+        with pytest.raises(UnsupportedOperation, match="Seafile 11 or later"):
+            await SeafileClient(REPO).move(None, "/a.md", "/archive")
+
+
+@pytest.mark.parametrize("kind,path", [("file", "/docs/a.md"), ("dir", "/docs/old")])
+async def test_repo_token_deletes_one_item_through_its_own_endpoint(kind, path):
+    with respx.mock:
+        _listing("/docs", ("a.md", "file"), ("old", "dir"))
+        route = respx.delete(f"{VIA}/{kind}/", params={"path": path}).mock(
+            return_value=httpx.Response(200, json={"success": True})
+        )
+        batch = respx.delete(f"{VIA}/batch-delete-item/")
+        await SeafileClient(REPO).delete(None, path)
+    assert route.called
+    assert not batch.called, "batch-delete-item skips the read-write check before 13"
+
+
+async def test_repo_token_delete_on_an_old_seafile_says_so():
+    """Seafile 10's dir/ has no DELETE: DRF answers 405 without error_msg."""
+    with respx.mock:
+        _listing("/", ("old", "dir"))
+        respx.delete(f"{VIA}/dir/").mock(
+            return_value=httpx.Response(
+                405, json={"detail": 'Method "DELETE" not allowed.'}
+            )
+        )
+        with pytest.raises(UnsupportedOperation, match="Seafile 11 or later"):
+            await SeafileClient(REPO).delete(None, "/old")
 
 
 # --------------------------------------------------------------------------- #
