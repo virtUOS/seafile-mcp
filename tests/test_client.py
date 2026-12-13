@@ -298,6 +298,21 @@ async def test_repo_token_delete_on_an_old_seafile_says_so():
             await SeafileClient(REPO).delete(None, "/old")
 
 
+async def test_a_library_only_deployment_does_not_suggest_an_account_token(
+    monkeypatch,
+):
+    monkeypatch.setenv("SEAFILE_MCP_TOKEN_MODES", "repo")
+    get_settings.cache_clear()
+    with pytest.raises(UnsupportedOperation) as exc:
+        await SeafileClient(REPO).search("q")
+    assert "account token" not in str(exc.value)
+
+
+async def test_a_deployment_that_accepts_account_tokens_still_says_so():
+    with pytest.raises(UnsupportedOperation, match="Use an account token"):
+        await SeafileClient(REPO).search("q")
+
+
 # --------------------------------------------------------------------------- #
 # Repo-pinned credentials
 # --------------------------------------------------------------------------- #

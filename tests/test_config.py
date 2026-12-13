@@ -304,3 +304,33 @@ def test_an_ocr_url_with_credentials_in_it_is_refused(url):
     own setting, which is sent as a header and never logged."""
     with pytest.raises(ValidationError, match="SEAFILE_MCP_OCR_API_KEY"):
         Settings(SEAFILE_SERVER_URL=SERVER, ocr_url=url, ocr_model="m")
+
+
+# --------------------------------------------------------------------------- #
+# Accepted token types
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("repo", ("repo",)),
+        ("account", ("account",)),
+        (" account , REPO ", ("account", "repo")),
+        ("repo,repo", ("repo",)),
+        ("", ("account", "repo")),
+    ],
+)
+def test_token_modes_parse(raw, expected):
+    settings = Settings(SEAFILE_SERVER_URL=SERVER, token_modes=raw)
+    assert tuple(m.value for m in settings.token_modes) == expected
+
+
+def test_both_token_types_are_accepted_by_default():
+    settings = Settings(SEAFILE_SERVER_URL=SERVER)
+    assert {m.value for m in settings.token_modes} == {"account", "repo"}
+
+
+def test_an_unknown_token_type_is_a_startup_error():
+    with pytest.raises(ValidationError, match="unknown token type library"):
+        Settings(SEAFILE_SERVER_URL=SERVER, token_modes="library")

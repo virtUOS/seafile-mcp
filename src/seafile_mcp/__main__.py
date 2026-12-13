@@ -16,6 +16,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from . import ocr
 from ._http import close_http_client, get_http_client
 from .config import Settings, get_settings
+from .models import TokenMode
 from .safety import install_redaction
 from .server import build_server
 
@@ -218,10 +219,13 @@ def main(argv: list[str] | None = None) -> int:
 
     mcp = build_server(search_enabled=search_enabled, settings=settings)
     logger.info(
-        "seafile-mcp starting: upstream=%s mode=%s search=%s ocr=%s transport=%s",
+        "seafile-mcp starting: upstream=%s mode=%s tokens=%s search=%s ocr=%s "
+        "transport=%s",
         settings.server_url,
         settings.mode.value,
-        "on" if search_enabled else "off",
+        ",".join(m.value for m in settings.token_modes),
+        # build_server leaves search out where only library tokens are accepted.
+        "on" if search_enabled and settings.accepts(TokenMode.account) else "off",
         f"on({settings.ocr_model})" if settings.ocr_enabled else "off",
         args.transport,
     )

@@ -10,6 +10,7 @@ import respx
 
 from seafile_mcp import auth
 from seafile_mcp.auth import normalize_token, resolve_credentials, split_pin
+from seafile_mcp.config import get_settings
 from seafile_mcp.models import AuthError, TokenMode
 
 from .conftest import SERVER
@@ -345,3 +346,75 @@ async def test_a_rejected_credential_is_traced(headers, caplog):
 
     assert "rejected by both probes" in caplog.text
     assert "nope-nope-nope" not in caplog.text
+
+
+# --------------------------------------------------------------------------- #
+# Accepted token types (SEAFILE_MCP_TOKEN_MODES)
+# --------------------------------------------------------------------------- #
+
+
+def _accept(monkeypatch, modes: str) -> None:
+    monkeypatch.setenv("SEAFILE_MCP_TOKEN_MODES", modes)
+    get_settings.cache_clear()
+
+
+async def test_library_only_accepts_a_library_token(headers, monkeypatch):
+    _accept(monkeypatch, "repo")
+    headers(authorization="Token lib")
+    with respx.mock:
+        account = respx.get(ACCOUNT_URL).mock(
+            return_value=httpx.Response(200, json={"email": "a@b.c"})
+        )
+        respx.get(REPO_URL).mock(return_value=httpx.Response(200, json={"repo_id": "r"}))
+        creds = await resolve_credentials()
+    assert creds.mode is TokenMode.repo
+    assert not account.called
+
+
+async def test_library_only_never_sends_a_token_to_the_account_endpoints(
+    headers, monkeypatch
+):
+    """An account token is refused without being tried as one."""
+    _accept(monkeypatch, "repo")
+    headers(authorization="Token acct")
+    with respx.mock:
+        account = respx.get(ACCOUNT_URL).mock(
+            return_value=httpx.Response(200, json={"email": "a@b.c"})
+        )
+        respx.get(REPO_URL).mock(return_value=httpx.Response(403))
+        with pytest.raises(AuthError) as exc:
+            await resolve_credentials()
+    assert not account.called
+    assert "only library API tokens" in str(exc.value)
+    assert "account token or" not in str(exc.value)
+
+
+async def test_library_only_refuses_a_pinned_account_token_before_any_probe(
+    headers, monkeypatch
+):
+    _accept(monkeypatch, "repo")
+    headers(authorization="Token acct:repo_id:lib1")
+    with respx.mock(assert_all_called=False) as mock:
+        with pytest.raises(AuthError, match="still an account token"):
+            await resolve_credentials()
+    assert not mock.calls
+
+
+async def test_account_only_never_probes_the_library_endpoint(headers, monkeypatch):
+    _accept(monkeypatch, "account")
+    headers(authorization="Token lib")
+    with respx.mock:
+        respx.get(ACCOUNT_URL).mock(return_value=httpx.Response(401))
+        repo = respx.get(REPO_URL).mock(return_value=httpx.Response(200))
+        with pytest.raises(AuthError, match="only account tokens"):
+            await resolve_credentials()
+    assert not repo.called
+
+
+async def test_both_accepted_keeps_naming_both(headers):
+    headers(authorization="Token nope")
+    with respx.mock:
+        respx.get(ACCOUNT_URL).mock(return_value=httpx.Response(401))
+        respx.get(REPO_URL).mock(return_value=httpx.Response(401))
+        with pytest.raises(AuthError, match="either an account token or a library"):
+            await resolve_credentials()
