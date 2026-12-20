@@ -1,6 +1,6 @@
 ---
 name: seafile-mcp-tools
-description: Use when calling seafile-mcp tools (seafile_list_libraries, seafile_get_library_info, seafile_list_directory, seafile_read_file, seafile_get_file_info, seafile_get_download_link, seafile_search, seafile_ocr_file, seafile_write_file, seafile_upload_file, seafile_create_directory, seafile_rename, seafile_move, seafile_copy, seafile_delete) to browse, read, search, or modify files in a connected Seafile library. Explains which tools work with which token type, the PDF/Word/Excel/PowerPoint/OpenDocument text-extraction preview/range workflow, how to page through a long text file with offset/next_offset, how reading an image file returns the picture itself so you can look at it, when and how to transcribe scanned PDF pages and images with seafile_ocr_file (present only where the deployment configured OCR) without wasting OCR on pages that already have text, how to correctly save new PDF/Word/Excel/PowerPoint files (a bundled sandbox script per format) and how to edit ones that already exist (download, edit with the real library, re-upload — no bundled script, since the edit differs every time), why some tools may not appear in your tool list at all, and the two-step delete confirmation pattern. Trigger before or during any task that reads, searches, uploads, edits, or reorganizes files through this MCP server.
+description: Use when calling seafile-mcp tools (seafile_list_libraries, seafile_get_library_info, seafile_list_directory, seafile_read_file, seafile_get_file_info, seafile_get_download_link, seafile_fetch_file, seafile_search, seafile_ocr_file, seafile_write_file, seafile_upload_file, seafile_create_directory, seafile_rename, seafile_move, seafile_copy, seafile_delete) to browse, read, search, or modify files in a connected Seafile library. Explains which tools work with which token type, the PDF/Word/Excel/PowerPoint/OpenDocument text-extraction preview/range workflow, how to page through a long text file with offset/next_offset, how reading an image file returns the picture itself so you can look at it, when and how to transcribe scanned PDF pages and images with seafile_ocr_file (present only where the deployment configured OCR) without wasting OCR on pages that already have text, how to correctly save new PDF/Word/Excel/PowerPoint files (a bundled sandbox script per format) and how to edit ones that already exist (download, edit with the real library, re-upload — no bundled script, since the edit differs every time), why some tools may not appear in your tool list at all, and the two-step delete confirmation pattern. Trigger before or during any task that reads, searches, uploads, edits, or reorganizes files through this MCP server.
 ---
 
 # Using the seafile-mcp tools
@@ -44,6 +44,9 @@ appear in your tool list. Concretely:
   endpoint at all; Professional does. This is fixed per-deployment, not per-request.
 - `seafile_ocr_file` present or absent → the deployment did or did not configure an
   OCR model. Without it there is no way to transcribe a scan; say so.
+- `seafile_fetch_file` present or absent → the deployment did or did not turn on
+  handing files over whole. Without it the only way to a file's real bytes is
+  `seafile_get_download_link`.
 
 If a tool you'd want isn't in your list, say so plainly to the user rather than
 assuming a bug or trying workarounds to force it. For search specifically, fall back
@@ -265,10 +268,14 @@ limitation below before promising this to a user:
 1. **Get the file's real bytes**, not extracted text. Do **not** start from
    `seafile_read_file`'s output — it returns lossy, extracted plain text (no
    formatting, and for DOCX its tables aren't even kept inline), which cannot be
-   turned back into a valid document. The only path this server currently exposes
-   is `seafile_get_download_link`, which returns a URL that something must then
-   fetch over the network — see the limitation immediately below before relying
-   on this.
+   turned back into a valid document. If `seafile_fetch_file` is in your tool list,
+   call it: it attaches the file itself to its result, and a client that takes
+   files from tools then reports where it put it (a path in your sandbox, for
+   example). Work from that path. If no such report comes with the result, the
+   file did not arrive anywhere — say so rather than continuing. Without
+   `seafile_fetch_file`, the only path is `seafile_get_download_link`, which
+   returns a URL that something must then fetch over the network — see the
+   limitation immediately below before relying on this.
 2. **In your sandbox, open those bytes with the real library for that format** —
    `python-docx` for `.docx`, `openpyxl` for `.xlsx`, `python-pptx` for `.pptx` — make
    the specific change with that library's API (e.g. set a paragraph's `.text`, a
@@ -291,9 +298,12 @@ these formats can be neither produced nor modified through this MCP server —
 say that plainly rather than attempting a text-only approximation with
 `seafile_write_file`, which will corrupt the file.
 
-**Known limitation — no-network sandboxes can't complete step 1 today.** This
-server has no tool that hands back a file's raw bytes directly. `seafile_upload_file`
-takes bytes straight in the tool call, but there is no download-side equivalent —
+**Known limitation — without `seafile_fetch_file`, no-network sandboxes can't
+complete step 1.** `seafile_fetch_file` hands back a file's raw bytes, but it
+exists only where the deployment turned it on, and it only helps if your client
+passes the attached file on to your sandbox. Where either is missing,
+`seafile_upload_file` takes bytes straight in the tool call but there is no
+download-side equivalent —
 only `seafile_get_download_link`, which returns a URL that has to be fetched
 separately. That fetch needs *something* with outbound network access to Seafile;
 this MCP server's own process always has that (it's how every tool call reaches
@@ -303,10 +313,7 @@ outbound network of its own, and nothing else in your environment can fetch an
 arbitrary HTTPS URL on your behalf, **step 1 cannot be completed** — say so plainly
 rather than guessing at a workaround (e.g. don't try to pass the link to
 `seafile_read_file` or `seafile_get_file_info`; neither returns raw bytes). This is
-a real gap in the current tool set, not something you're missing — a design note for
-closing it (a `seafile_download_file` tool that returns base64 bytes the same way
-`seafile_upload_file` accepts them) is tracked in `edit_file_plan.md` at the repo
-root.
+a real gap in that setup, not something you're missing.
 
 ## Writes and reorganization are safer than they look
 

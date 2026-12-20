@@ -867,3 +867,80 @@ async def test_an_upload_is_traced_without_its_link_or_content(caplog):
     assert "upload: 15 bytes -> 200" in log
     assert _DL_TOKEN not in log
     assert "TOP-SECRET-BODY" not in log
+
+
+# --------------------------------------------------------------------------- #
+# Whole-file downloads (seafile_fetch_file)
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_whole_file_download_returns_every_byte():
+    body = b"%PDF-1.7" + bytes(range(256)) * 8
+    with respx.mock:
+        _mock_download(body)
+        got = await SeafileClient(ACCOUNT).fetch_file_bytes("r1", "/a.pdf", 1024 * 1024)
+    assert got == body
+
+
+async def test_a_whole_file_download_at_exactly_the_limit_is_allowed():
+    body = b"a" * 1024
+    with respx.mock:
+        _mock_download(body)
+        got = await SeafileClient(ACCOUNT).fetch_file_bytes("r1", "/a.txt", 1024)
+    assert got == body
+
+
+async def test_a_whole_file_download_over_the_limit_is_refused_from_its_declared_size():
+    """A prefix is of no use to a caller that passes the file on, whatever the
+    format, so nothing of an oversized file is kept. This one is text, which
+    read_file_bytes would have returned in part."""
+    body = b"a" * (3 * 1024 * 1024)
+    with respx.mock:
+        _mock_download(body)
+        with pytest.raises(SafetyError, match="over this server's 1 MB limit") as exc:
+            await SeafileClient(ACCOUNT).fetch_file_bytes("r1", "/big.log", 1024 * 1024)
+    assert "/big.log is 3.0 MB" in str(exc.value)
+    assert "seafile_get_download_link" in str(exc.value)
+
+
+async def test_a_whole_file_download_is_bounded_when_no_size_was_declared():
+    """Content-Length is someone else's claim and may be missing: the running
+    count is what actually bounds the transfer."""
+
+    async def body():
+        for _ in range(4):
+            yield b"a" * (512 * 1024)
+
+    with respx.mock:
+        respx.get(f"{SERVER}/api2/repos/r1/file/").mock(
+            return_value=httpx.Response(200, json=f"{SERVER}/f/abc/")
+        )
+        respx.get(f"{SERVER}/f/abc/").mock(
+            return_value=httpx.Response(200, content=body())
+        )
+        with pytest.raises(SafetyError, match="larger than this server's 1 MB limit"):
+            await SeafileClient(ACCOUNT).fetch_file_bytes("r1", "/big.bin", 1024 * 1024)
+
+
+async def test_a_whole_file_download_refuses_a_redirect():
+    with respx.mock:
+        respx.get(f"{SERVER}/api2/repos/r1/file/").mock(
+            return_value=httpx.Response(200, json=f"{SERVER}/f/abc/")
+        )
+        respx.get(f"{SERVER}/f/abc/").mock(
+            return_value=httpx.Response(302, headers={"Location": "https://evil.example/"})
+        )
+        with pytest.raises(SeafileAPIError, match="refusing to follow"):
+            await SeafileClient(ACCOUNT).fetch_file_bytes("r1", "/a.txt", 1024)
+
+
+async def test_a_whole_file_download_reports_an_error_on_the_download():
+    with respx.mock:
+        respx.get(f"{SERVER}/api2/repos/r1/file/").mock(
+            return_value=httpx.Response(200, json=f"{SERVER}/f/abc/")
+        )
+        respx.get(f"{SERVER}/f/abc/").mock(
+            return_value=httpx.Response(404, text="gone")
+        )
+        with pytest.raises(SeafileAPIError, match="404"):
+            await SeafileClient(ACCOUNT).fetch_file_bytes("r1", "/a.txt", 1024)

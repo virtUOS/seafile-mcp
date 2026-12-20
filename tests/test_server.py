@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 from io import BytesIO
+from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 import pytest
@@ -1621,3 +1623,198 @@ async def test_read_file_traces_what_it_detected_and_returned(monkeypatch, caplo
     log = _server_log(caplog)
     assert "read_file /a.docx: Word," in log
     assert "Hallo Welt" not in log
+
+
+# --------------------------------------------------------------------------- #
+# seafile_fetch_file: the file itself, for a client that passes files on
+# --------------------------------------------------------------------------- #
+
+
+def _fetch_settings(mode: Mode = Mode.read_only, mb: int = 1) -> Settings:
+    return Settings(SEAFILE_SERVER_URL=SERVER, mode=mode, max_fetch_mb=mb)
+
+
+async def _fetch_tool(monkeypatch, mb: int = 1):
+    monkeypatch.setattr(
+        auth, "get_http_headers", lambda **kw: {"authorization": "Token acct"}
+    )
+    server = build_server(search_enabled=False, settings=_fetch_settings(mb=mb))
+    return await server.get_tool("seafile_fetch_file")
+
+
+def _wire(attached) -> dict:
+    """The embedded resource as it goes over the wire, whichever SDK built it."""
+    return attached.model_dump(mode="json", by_alias=True, exclude_none=True)["resource"]
+
+
+async def test_fetch_tool_is_absent_unless_a_limit_is_set():
+    """A client that cannot take embedded files would show the model nothing,
+    or the whole file as text, so the tool exists only where it was asked for."""
+    assert "seafile_fetch_file" not in await _tool_names(Mode.full)
+
+
+@pytest.mark.parametrize("mode", list(Mode))
+async def test_fetch_tool_is_registered_in_every_mode_once_enabled(mode):
+    """Read-only: it never changes a library, so no Mode withholds it."""
+    server = build_server(search_enabled=False, settings=_fetch_settings(mode))
+    names = {t.name for t in await server._list_tools()}
+    assert "seafile_fetch_file" in names
+    assert "seafile_fetch_file" not in MUTATING
+
+
+async def test_fetch_hands_back_the_file_itself(monkeypatch):
+    tool = await _fetch_tool(monkeypatch)
+    pdf = pdf_with_pages(2, texted=True)
+
+    with respx.mock:
+        _mock_file_download(pdf)
+        text, attached = await tool.fn(path="/reports/q1.pdf", repo_id="r1")
+
+    resource = _wire(attached)
+    assert base64.b64decode(resource["blob"]) == pdf
+    assert resource["mimeType"] == "application/pdf"
+    assert resource["uri"] == "file:///q1.pdf"
+    assert "/reports/q1.pdf" in text
+    assert f"{len(pdf)} bytes" in text
+    assert hashlib.sha256(pdf).hexdigest() in text
+
+
+async def test_a_fetched_file_reaches_the_wire_as_an_embedded_resource(monkeypatch):
+    """Through FastMCP's result conversion, which tool.fn bypasses: a text
+    part and the file, and no structured content to repeat megabytes of base64
+    as JSON in the model's context."""
+    tool = await _fetch_tool(monkeypatch)
+    pdf = pdf_with_pages(2, texted=True)
+
+    with respx.mock:
+        _mock_file_download(pdf)
+        result = await tool.run({"path": "/reports/q1.pdf", "repo_id": "r1"})
+
+    assert [c.type for c in result.content] == ["text", "resource"]
+    assert result.structured_content is None
+    assert base64.b64decode(_wire(result.content[1])["blob"]) == pdf
+
+
+async def test_fetch_does_not_decode_a_text_file(monkeypatch):
+    """A German CSV out of Excel is Windows-1252: not valid UTF-8, and exactly
+    the bytes a spreadsheet library on the other side expects to get."""
+    tool = await _fetch_tool(monkeypatch)
+    raw = "Größe;Maß\r\n1;2\r\n".encode("cp1252")
+
+    with respx.mock:
+        _mock_file_download(raw)
+        _, attached = await tool.fn(path="/data/messung.csv", repo_id="r1")
+
+    resource = _wire(attached)
+    assert base64.b64decode(resource["blob"]) == raw
+    assert resource["mimeType"] == "text/csv"
+    assert "text" not in resource
+
+
+async def test_fetch_names_the_resource_after_the_file(monkeypatch):
+    """The URI's last segment is the only place a client can learn the name."""
+    tool = await _fetch_tool(monkeypatch)
+    name = "Übersicht 2026 #1.xlsx"
+
+    with respx.mock:
+        _mock_file_download(xlsx_with_sheets({"A": [[1, 2]]}))
+        _, attached = await tool.fn(path=f"/Berichte/{name}", repo_id="r1")
+
+    resource = _wire(attached)
+    assert resource["uri"] == "file:///" + quote(name, safe="")
+    assert unquote(urlsplit(resource["uri"]).path) == f"/{name}"
+    assert resource["mimeType"] == (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+
+
+async def test_fetch_calls_an_unknown_format_a_plain_byte_stream(monkeypatch):
+    tool = await _fetch_tool(monkeypatch)
+
+    with respx.mock:
+        _mock_file_download(b"\x00\x01\x02")
+        _, attached = await tool.fn(path="/runs/model.weights9", repo_id="r1")
+
+    assert _wire(attached)["mimeType"] == "application/octet-stream"
+
+
+@pytest.mark.parametrize(
+    "name,expected",
+    [
+        ("a.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+        ("a.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+        ("a.odt", "application/vnd.oasis.opendocument.text"),
+        ("a.ods", "application/vnd.oasis.opendocument.spreadsheet"),
+        ("a.odp", "application/vnd.oasis.opendocument.presentation"),
+        ("A.PDF", "application/pdf"),
+        ("a.zip", "application/zip"),
+        # The bytes handed over are the compressed ones, not the CSV inside.
+        ("data.csv.gz", "application/gzip"),
+        ("backup.tar.gz", "application/gzip"),
+        ("no-extension", "application/octet-stream"),
+    ],
+)
+def test_fetch_declares_the_type_of_the_bytes_it_hands_over(name, expected):
+    """The same on every host: the office formats are missing from the standard
+    table of older Pythons, and a slim container has no mime.types to add them."""
+    from seafile_mcp.server import _mime_type
+
+    assert _mime_type(name) == expected
+
+
+async def test_fetch_refuses_a_file_over_its_limit(monkeypatch):
+    tool = await _fetch_tool(monkeypatch, mb=1)
+
+    with respx.mock:
+        _mock_file_download(b"a" * (2 * 1024 * 1024))
+        with pytest.raises(ToolError, match="over this server's 1 MB limit"):
+            await tool.fn(path="/big.csv", repo_id="r1")
+
+
+async def test_fetch_refuses_an_empty_file(monkeypatch):
+    """An empty attachment is dropped by clients without a word, which would
+    leave the model believing a file went somewhere."""
+    tool = await _fetch_tool(monkeypatch)
+
+    with respx.mock:
+        _mock_file_download(b"")
+        with pytest.raises(ToolError, match="is empty"):
+            await tool.fn(path="/empty.txt", repo_id="r1")
+
+
+async def test_fetch_says_the_content_is_not_in_the_text(monkeypatch):
+    """The text is all a model reads if its client drops the attachment, so it
+    must not read as if the model now had the file."""
+    tool = await _fetch_tool(monkeypatch)
+
+    with respx.mock:
+        _mock_file_download(b"a,b\n1,2\n")
+        text, _ = await tool.fn(path="/data/a.csv", repo_id="r1")
+
+    assert "a,b" not in text
+    assert "seafile_read_file" in text
+    assert "untrusted" in text
+
+
+async def test_fetch_works_with_a_library_token(monkeypatch):
+    monkeypatch.setattr(
+        auth, "get_http_headers", lambda **kw: {"authorization": "Token repo"}
+    )
+    server = build_server(search_enabled=False, settings=_fetch_settings())
+    tool = await server.get_tool("seafile_fetch_file")
+    body = docx_with_paragraphs(["hello"])
+
+    with respx.mock:
+        respx.get(ACCOUNT_URL).mock(return_value=httpx.Response(401))
+        respx.get(REPO_URL).mock(
+            return_value=httpx.Response(200, json={"repo_id": "r9", "repo_name": "Lib"})
+        )
+        respx.get(f"{SERVER}/api/v2.1/via-repo-token/download-link/").mock(
+            return_value=httpx.Response(200, json=f"{SERVER}/f/abc/")
+        )
+        respx.get(f"{SERVER}/f/abc/").mock(
+            return_value=httpx.Response(200, content=body)
+        )
+        _, attached = await tool.fn(path="/brief.docx")
+
+    assert base64.b64decode(_wire(attached)["blob"]) == body

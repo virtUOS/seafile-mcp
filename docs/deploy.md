@@ -111,6 +111,81 @@ A file over the limit is not simply refused:
   through one hands a vision model a half-grey image it will then describe with
   confidence. That is a wrong answer, not a partial one.
 
+## Handing a file over whole (optional)
+
+`seafile_read_file` answers "what does this file say". It cannot answer "give me this
+file": its result is extracted text, which no spreadsheet library can open and which
+cannot be turned back into a document. `seafile_get_download_link` returns a URL, and
+that only helps where something on the client's side can reach Seafile over the
+network. A code sandbox usually cannot.
+
+`seafile_fetch_file` closes that gap. It returns the file as an MCP embedded
+resource: the bytes exactly as stored, base64-encoded in `resource.blob`, with the
+file's name as the last segment of `resource.uri` and its type in
+`resource.mimeType`. A short text next to it gives the path, type, size and SHA-256,
+and none of the content. The tool changes nothing in a library, so no mode withholds
+it.
+
+It is off by default. Set the largest file it may hand over, in megabytes:
+
+```bash
+SEAFILE_MCP_MAX_FETCH_MB=20
+```
+
+`0`, the default, leaves the tool unregistered. Turn it on only for a client you
+know, because clients differ in what they do with an embedded file:
+
+- A client that **stores the file or passes it to code execution** is what the tool
+  is for. The model gets a path to work with and never sees the bytes.
+- A client that **ignores embedded files** leaves the model with the text alone. The
+  text says plainly that nothing of the content is in it, but the call was wasted.
+- A client that **unpacks a text file into the conversation** puts the whole CSV or
+  log into the model's context. `seafile_read_file` caps what a read returns at
+  `SEAFILE_MCP_MAX_FILE_READ_KB`. This tool has no such cap, because a file cut short
+  is not the file.
+
+Three things to line up with the client:
+
+- **The client's own limits.** A client that takes files has a limit per file and
+  usually one per result. A file above it is downloaded, sent, and then dropped, so
+  set `SEAFILE_MCP_MAX_FETCH_MB` no higher than the client's limit per file.
+- **The size on the wire.** Base64 makes the file a third larger, and the whole
+  result is one JSON message: a 20 MB file is about 27 MB on a single line of the
+  response. A client or proxy that limits the size of a message or of a line has to
+  allow that.
+- **Memory.** The file is held whole, and once more in its encoded form while the
+  response is written. One process serves every user, so this limit protects
+  everyone's session, as `SEAFILE_MCP_MAX_DOWNLOAD_MB` does for reads.
+
+A file over the limit is refused, and nothing of it is handed over. Where Seafile
+declares the size, that happens before any of the file is read. An empty file is
+refused as well, because clients drop an empty attachment without a word.
+
+Every file is sent as a `blob`, text formats included. The text form of an embedded
+resource is a decoded string, and a client writing it back out would pick an
+encoding of its own: a Windows-1252 CSV would no longer be the file that is in the
+library.
+
+### LibreChat
+
+LibreChat stores such files and puts them into its code-execution sandbox once
+`mcpSettings.fileTransfer` is enabled in `librechat.yaml`. At the time of writing the
+setting exists on LibreChat's development branch only (after v0.8.9). Running that
+code on this tool's results gives:
+
+| File | What LibreChat does |
+|---|---|
+| PDF, `.xlsx` and other binary formats | stored, and available to code execution as `/mnt/data/<name>`; the model is told the path and the SHA-256 |
+| CSV, Markdown and other plain UTF-8 text | **not** stored by default: the text goes into the conversation instead. Stored once the type is listed in `fileTransfer.allowedMimeTypes`, which is then the complete list of accepted types |
+| Text that is not valid UTF-8, such as a Windows-1252 CSV | stored |
+| Images | not stored; LibreChat shows them as images, as it does for `seafile_read_file` |
+
+LibreChat's defaults are 20 MiB per file and 50 MiB per tool result. It also limits
+an MCP response to 16 MiB in total and 5 MiB per line
+(`MCP_STREAMABLE_HTTP_MAX_RESPONSE_BYTES`, `MCP_STREAMABLE_HTTP_MAX_LINE_BYTES`), so
+without raising those a file of more than about 3.7 MB does not get through. The
+agent also needs code execution, or there is no sandbox for the file to go to.
+
 ## Images
 
 `seafile_read_file` returns an image file as an MCP image block rather than as text,

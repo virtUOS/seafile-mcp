@@ -169,6 +169,28 @@ model without vision — images then come back as a short text description and a
 pointer to `seafile_get_download_link`, rather than a block the host silently drops.
 See [docs/deploy.md](docs/deploy.md).
 
+### Handing a file over whole (optional)
+
+`seafile_read_file` answers "what does this file say". It cannot answer "give me this
+file": its result is extracted text, which no spreadsheet library can open and which
+cannot be turned back into a document. `seafile_get_download_link` returns a URL, and
+that only helps where something on the client's side can reach Seafile over the
+network. A code sandbox usually cannot.
+
+`seafile_fetch_file` returns the file itself as an MCP embedded resource: the bytes
+exactly as stored, with the file's name and type. A client that passes files from
+tools on (into its code-execution sandbox, for example) then has the real file to
+work with, and the model never sees the bytes. The tool is off by default and is
+registered once a size limit is set:
+
+```bash
+SEAFILE_MCP_MAX_FETCH_MB=20     # largest file handed over; 0 (default) = tool not registered
+```
+
+Turn it on only for a client that does something with an embedded file. See
+[docs/deploy.md](docs/deploy.md#handing-a-file-over-whole-optional) for what
+clients do with one, and for the limits to line up.
+
 ## Agent skill
 
 [`skills/seafile-mcp-tools`](skills/seafile-mcp-tools) is a

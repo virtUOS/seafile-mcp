@@ -334,3 +334,22 @@ def test_both_token_types_are_accepted_by_default():
 def test_an_unknown_token_type_is_a_startup_error():
     with pytest.raises(ValidationError, match="unknown token type library"):
         Settings(SEAFILE_SERVER_URL=SERVER, token_modes="library")
+
+
+# --------------------------------------------------------------------------- #
+# SEAFILE_MCP_MAX_FETCH_MB
+# --------------------------------------------------------------------------- #
+
+
+def test_fetch_is_off_by_default():
+    assert Settings(SEAFILE_SERVER_URL=SERVER).max_fetch_mb == 0
+
+
+def test_fetch_limit_accepts_a_positive_int():
+    assert Settings(SEAFILE_SERVER_URL=SERVER, max_fetch_mb="20").max_fetch_mb == 20
+
+
+@pytest.mark.parametrize("value", ["-1", "-20"])
+def test_fetch_limit_rejects_a_negative_value(value):
+    with pytest.raises(ValidationError, match="SEAFILE_MCP_MAX_FETCH_MB"):
+        Settings(SEAFILE_SERVER_URL=SERVER, max_fetch_mb=value)

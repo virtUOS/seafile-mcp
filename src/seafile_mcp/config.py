@@ -154,6 +154,20 @@ class Settings(BaseSettings):
     #: of one produces a parse error rather than partial content.
     max_download_mb: int = 30
 
+    #: Largest file seafile_fetch_file hands over, in MB. 0, the default, means
+    #: the tool is not registered at all. It returns the file itself as an
+    #: embedded resource, which only helps a client that does something with
+    #: one: stores it, passes it to code execution, offers it as a download.
+    #: A client that does not either drops the attachment or pastes a text
+    #: file's whole content into the model's context, so this is something a
+    #: deployment turns on for a client it knows.
+    #:
+    #: Its own bound rather than max_download_mb's, because the two protect
+    #: different things. A file read is cut down to max_file_read_kb of text
+    #: before it leaves; a fetched file leaves whole, base64-encoded (a third
+    #: larger) inside one JSON message, and is held in that form too.
+    max_fetch_mb: int = 0
+
     #: A bare seafile_read_file call on a PDF longer than this extracts only
     #: a short preview instead of the whole document (see documents.py). Set
     #: to "all" to always extract the whole document regardless of length.
@@ -311,6 +325,16 @@ class Settings(BaseSettings):
     @classmethod
     def _validate_preview_threshold(cls, v: int | None, info: ValidationInfo) -> int | None:
         return _require_positive_or_none(v, f"SEAFILE_MCP_{info.field_name.upper()}")
+
+    @field_validator("max_fetch_mb")
+    @classmethod
+    def _validate_fetch_limit(cls, v: int) -> int:
+        if v < 0:
+            raise ValueError(
+                "SEAFILE_MCP_MAX_FETCH_MB must be 0 (seafile_fetch_file is not "
+                "offered) or a positive number of megabytes"
+            )
+        return v
 
     @field_validator("max_image_edge_px", "max_image_mb")
     @classmethod

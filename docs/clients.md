@@ -144,6 +144,7 @@ No Docker and no server required; single user, credential from your own config.
 |---|---|
 | `seafile_list_libraries`, `seafile_get_library_info` | no |
 | `seafile_list_directory`, `seafile_read_file`, `seafile_get_file_info`, `seafile_get_download_link` | no |
+| `seafile_fetch_file` | no. Only if the deployment turned it on |
 | `seafile_write_file`, `seafile_upload_file`, `seafile_create_directory`, `seafile_rename` | no (needs a read-write token; renaming a file needs Seafile 11 or later) |
 | `seafile_move`, `seafile_copy` | no on Seafile 11 or later (needs a read-write token, within that library); **yes** before 11 |
 | `seafile_delete` | no on Seafile 11 or later (needs a read-write token); **yes** before 11. Only if the deployment runs in `full` mode |
