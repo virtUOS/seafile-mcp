@@ -23,6 +23,10 @@ services:
       # every user.
       SEAFILE_MCP_MAX_FILE_READ_KB: ${SEAFILE_MCP_MAX_FILE_READ_KB:-512}
       SEAFILE_MCP_MAX_DOWNLOAD_MB: ${SEAFILE_MCP_MAX_DOWNLOAD_MB:-30}
+      # seafile_fetch_file (optional): hands a file over as it is, as an
+      # embedded resource, up to this many MB. 0 leaves the tool unregistered.
+      # Turn it on only for a client that does something with such a file.
+      SEAFILE_MCP_MAX_FETCH_MB: ${SEAFILE_MCP_MAX_FETCH_MB:-0}
       # Image reads. max_image_edge_px/max_image_mb bound what lands in the
       # model's context, not what this server holds — a tool result goes
       # straight into the context window. Set IMAGE_READS=false for a client

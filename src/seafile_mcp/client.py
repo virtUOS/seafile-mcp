@@ -375,18 +375,7 @@ class SeafileClient:
         started = time.monotonic()
 
         async with self._http.stream("GET", link) as resp:
-            # Mirrors _request: the shared client has follow_redirects=False,
-            # so a 3xx arrives here as a response and must be refused rather
-            # than chased with the download token in the URL.
-            if resp.is_redirect:
-                raise SeafileAPIError(
-                    resp.status_code,
-                    "Seafile returned a redirect; refusing to follow it with "
-                    "credentials attached.",
-                )
-            if resp.status_code >= 400:
-                await resp.aread()
-                raise SeafileAPIError(resp.status_code, _short_body(resp))
+            await _raise_for_download(resp)
 
             # Content-Length is the transfer's own account of its size, which
             # beats the metadata endpoint's: it describes this response.
@@ -453,6 +442,68 @@ class SeafileClient:
         # is a size, not a missing one. _content_length already returns None
         # when the header is absent or unparseable.
         return Download(data=data, partial=partial, total_size=declared)
+
+    async def fetch_file_bytes(
+        self, repo_id: str | None, path: str, max_bytes: int
+    ) -> bytes:
+        """Download a file whole, or not at all.
+
+        The counterpart of :meth:`read_file_bytes` for a caller that passes the
+        file on instead of reading it. A prefix is of no use to it whatever the
+        format, so there is no ``partial`` here: a file over ``max_bytes`` is
+        refused, from its declared size before any of the body is read where
+        there is one, and from the running count where there is not.
+        """
+        limit_mb = max_bytes / (1024 * 1024)
+        link = await self.get_download_link(repo_id, path)
+
+        chunks: list[bytes] = []
+        total = 0
+        started = time.monotonic()
+
+        async with self._http.stream("GET", link) as resp:
+            await _raise_for_download(resp)
+
+            declared = _content_length(resp)
+            if declared is not None and declared > max_bytes:
+                logger.debug(
+                    "fetch: refused, declared %d over the %d byte limit",
+                    declared,
+                    max_bytes,
+                )
+                raise SafetyError(
+                    f"{normalize_path(path)} is {declared / (1024 * 1024):.1f} MB, "
+                    f"over this server's {limit_mb:g} MB limit for handing a "
+                    f"file over. Nothing was downloaded. Use "
+                    f"seafile_get_download_link to fetch it directly."
+                )
+
+            async for chunk in resp.aiter_bytes():
+                total += len(chunk)
+                # Strictly greater, as in read_file_bytes: a file of exactly
+                # the limit is a whole file, not an oversized one.
+                if total > max_bytes:
+                    logger.debug(
+                        "fetch: refused after %d bytes, over the %d byte limit",
+                        total,
+                        max_bytes,
+                    )
+                    raise SafetyError(
+                        f"{normalize_path(path)} is larger than this server's "
+                        f"{limit_mb:g} MB limit for handing a file over. "
+                        f"Nothing was handed over. Use "
+                        f"seafile_get_download_link to fetch it directly."
+                    )
+                chunks.append(chunk)
+
+        data = b"".join(chunks)
+        logger.debug(
+            "fetch: %d bytes in %.2fs (declared %s)",
+            len(data),
+            time.monotonic() - started,
+            declared if declared is not None else "unknown",
+        )
+        return data
 
     # ------------------------------------------------------------------ #
     # writing
@@ -722,6 +773,24 @@ class SeafileClient:
                     # Far past any threshold we would accept; stop walking.
                     return total, True
         return total, True
+
+
+async def _raise_for_download(resp: httpx.Response) -> None:
+    """Refuse a download response that is not the file.
+
+    Mirrors _request: the shared client has follow_redirects=False, so a 3xx
+    arrives here as a response and must be refused rather than chased with the
+    download token in the URL.
+    """
+    if resp.is_redirect:
+        raise SeafileAPIError(
+            resp.status_code,
+            "Seafile returned a redirect; refusing to follow it with "
+            "credentials attached.",
+        )
+    if resp.status_code >= 400:
+        await resp.aread()
+        raise SeafileAPIError(resp.status_code, _short_body(resp))
 
 
 def _content_length(resp: httpx.Response) -> int | None:
